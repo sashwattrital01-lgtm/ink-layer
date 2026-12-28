@@ -33,7 +33,7 @@ Append exact modules and schemas, data dates, refresh commands, actual metrics, 
 
 ## Integration checks
 
-Use branch `feat/analytics`. Keep the trained demo compact, CPU only, offline, and quick. Set `[tool.uv] package = false`. If PyTorch is necessary use a CPU wheel index with uv. Test `uv run --locked python ../work/studies-1228/audit.py --core`. Default and neighboring settings must have evidence and chart points. Expose input dimensions and example held-out pixels in `extra` and document the exact schema. Document source citations, dependencies and data rights. Only use permitted evidence for distribution. Supply original code and validation. Do not edit outside this repository, build UI, edit service.py, or publish.
+Use branch `feat/analytics`. Keep the trained demo compact, CPU only, offline, and quick. Set `[tool.uv] package = false`. If PyTorch is necessary use a CPU wheel index with uv. Test `uv run --locked python verify_analysis.py --core`. Default and neighboring settings must have evidence and chart points. Expose input dimensions and example held-out pixels in `extra` and document the exact schema. Document source citations, dependencies and data rights. Only use permitted evidence for distribution. Supply original code and validation. Do not edit outside this repository, build UI, edit service.py, or publish.
 
 ## Module log
 
@@ -85,7 +85,7 @@ Add analytical handoff here.
   `uv run --locked python -m engine.build`. Build was repeated and all 22
   artifact arrays plus manifest matched exactly.
 - Validation: 14 pytest tests pass; Ruff lint and format checks pass;
-  `uv run --locked python ..\work\studies-1228\audit.py --core` passes
+  `uv run --locked python verify_analysis.py --core` passes
   (default plus alternate model, confidence and reference class).
 - Limitations: low-resolution educational data and fixed small holdout are not
   representative of arbitrary handwriting; softmax confidence is not
@@ -95,3 +95,7 @@ Add analytical handoff here.
 ## Service integration
 
 Verified f9bafe1 with the FastAPI service on 28 December 2026. The 27 Python tests passed, including evidence checks against the installed engine. The service normalizes query inputs and tags each response with an identifier derived from the inputs and the result. CSV and PDF export routes share the same identifier. Run uv run --locked python -m pytest -q to verify the integration.
+
+## Web release
+
+The React and TypeScript application lives in `web/src`. `Experience.tsx` implements the inside a digit classifier view. The dashboard reuses the service parameters in the URL and both downloads. The default response, alternative settings, phone widths, retry behavior and evidence table are exercised in `web/tests`. The release check passed 27 Python tests and 6 browser tests, including all 3 catalog controls. The original brief above records design intent. See [methods](docs/methods.md) for the implemented assumptions.
