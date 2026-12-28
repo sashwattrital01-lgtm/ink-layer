@@ -53,11 +53,9 @@ The network processes 64 normalized intensities through a hidden ReLU layer and 
 
 [Methods and provenance](docs/methods.md) describe the inputs, split, model assumptions, validation and limitations. To rebuild the evidence, read the source requirements first and then run `uv run --locked python -m engine.build`. A refresh may require network access and can change the reported results. Keep source licenses and attribution with any derivatives.
 
+### What to try
+
 Draw a digit or choose a held-out example and inspect how the prediction changes when you erase a stroke.
-
-The manually trained network reached 98.04% on the held-out digits and the linear classifier reached 97.21%. That small difference concerns the test collection. Freehand drawings can have a different scale or alignment.
-
-The network processes 64 normalized intensities through a hidden ReLU layer and ten output scores. Manual backpropagation is checked against numerical derivatives. A softmax score is a model output and should not be interpreted as a calibrated probability.
 
 ## How the pieces connect
 
