@@ -91,3 +91,7 @@ Add analytical handoff here.
   representative of arbitrary handwriting; softmax confidence is not
   calibrated. The common UI/service and full service endpoint integration
   remain lead-owned.
+
+## Service integration
+
+Verified f9bafe1 with the FastAPI service on 28 December 2026. The 27 Python tests passed, including evidence checks against the installed engine. The service normalizes query inputs and tags each response with an identifier derived from the inputs and the result. CSV and PDF export routes share the same identifier. Run uv run --locked python -m pytest -q to verify the integration.
