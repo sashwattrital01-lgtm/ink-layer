@@ -4,19 +4,38 @@
 
 How does a network turn individual pixels into a digit prediction?
 
-Implement NumPy-only manual multilayer neural classifier with backprop and gradient check on real MNIST or sklearn digits, no deep learning libraries. Include linear baseline, validation trajectory, held-out errors and confusion. POST /api/v1/predict {pixels} for flat grayscale input normalized 0 to 1 returns {digit,probabilities,activations} arrays with documented shape. Include labeled held-out example grids.
+The analytical core trains a NumPy multilayer classifier and a linear
+softmax-regression comparator on an offline handwritten-digit dataset. The
+included `docs/methods.md` records exact math, data provenance, API schema,
+controls and limitations.
 
 ## Data flow
 
 ```mermaid
 flowchart LR
-  A[Source and manifest] --> B[Validated local snapshot]
-  B --> C[EDA and checks]
-  B --> D[Baseline and evaluation]
-  D --> E[Scenario engine]
-  E --> F[FastAPI]
-  F --> G[Web application]
-  F --> H[CSV and PDF]
+  A[scikit-learn bundled digits] --> B[Stratified seeded split and EDA]
+  B --> C[NumPy MLP and linear training]
+  C --> D[Compact weights and held-out artifact]
+  D --> E[engine.analyze controls and evidence]
+  D --> F[POST /api/v1/predict inference]
+  E --> G[Common service and reports]
+  G --> H[Web application]
 ```
 
-The analytical package owns source validation, transformations, scoring and scenarios. The API normalizes requests, records the run identity and serves outputs. The web client presents the returned evidence. Every specialist records units, state, limitations and tests in [CONTEXT.md](CONTEXT.md). A clean checkout must reproduce the included demonstration without credentials.
+`python -m engine.build` deterministically rebuilds the EDA manifest, both
+trained models, held-out predictions, confidence scores, activations and
+training trajectories. The runtime reads this compact artifact only: analysis
+and prediction do not download data or train models. The shared service and
+web client remain outside this repository's scope.
+
+## Modules
+
+- `engine/train.py`: NumPy softmax, MLP and linear models, minibatch Adam and
+  finite-difference gradient check.
+- `engine/build.py`: offline dataset loading, stratified split, EDA, training,
+  evaluation and artifact provenance.
+- `engine/predict.py`: validated fixed artifact loading, analysis controls and
+  FastAPI `custom_routes(app)`.
+- `engine/catalog.py`: source metadata and UI control definitions.
+- `tests/`: gradient, determinism, leakage, interface, controls and endpoint
+  checks.

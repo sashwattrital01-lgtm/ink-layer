@@ -1,249 +1,288 @@
-"""Prediction API logic for the Ink Layer neural network.
+"""Offline analysis and prediction from the committed trained artifact."""
 
-POST /api/v1/predict {pixels} for flat grayscale input normalized 0 to 1
-returns {digit, probabilities, activations} arrays with documented shape.
-
-Also provides analyze() entry point called by the audit script.
-"""
-
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
 
-from .build import load_sklearn_digits
-from .train import MLP
+from .train import softmax
 
-# ---------------------------------------------------------------------------
-# Global model state (loaded once at import time)
-# ---------------------------------------------------------------------------
-
-_model = None
-_use_sklearn = True  # default to sklearn digits (no download needed)
-_input_size = 64  # sklearn digits: 8x8 = 64 pixels
-_num_classes = 10
+ARTIFACT_PATH = (
+    Path(__file__).resolve().parent.parent / "artifacts" / "digits-model.npz"
+)
+VALID_MODELS = {"mlp", "linear"}
+MAX_ROWS = 60
+MAX_EXAMPLES = 10
 
 
-def _ensure_model():
-    """Lazy-initialize the global MLP model."""
-    global _model, _use_sklearn, _input_size
-
-    if _model is not None:
-        return _model
-
-
-    # Use sklearn digits (built-in, no download needed)
-    data = load_sklearn_digits()
-    _input_size = data["X_train"].shape[1]
-    _use_sklearn = True
-
-    weights_path = Path(__file__).resolve().parent / ".." / "weights" / "mlp.npz"
-    weights_path = weights_path.resolve()
-
-    _model = MLP(input_size=_input_size, hidden_size=128, num_classes=_num_classes)
-
-    if weights_path.exists():
-        _model.load_weights(str(weights_path))
-    else:
-        # Train on a subset for quick startup
-        print(
-            f"Training MLP on sklearn digits (input_size={_input_size}, "
-            f"hidden_size=128)..."
+@lru_cache(maxsize=1)
+def _artifact() -> dict[str, np.ndarray]:
+    if not ARTIFACT_PATH.is_file():
+        raise RuntimeError(
+            "The trained digits artifact is missing. Rebuild it with "
+            "`uv run --locked python -m engine.build`."
         )
-        _model.train(
-            data["X_train"][:1000],
-            data["y_train"][:1000],
-            epochs=5,
-            learning_rate=0.01,
-            verbose=False,
-        )
-        # Save weights for future runs
-        weights_path.parent.mkdir(parents=True, exist_ok=True)
-        _model.save_weights(str(weights_path))
-
-    return _model
+    with np.load(ARTIFACT_PATH, allow_pickle=False) as stored:
+        return {key: stored[key].copy() for key in stored.files}
 
 
-def predict_pixels(pixels: list, hidden_size: int = 128,
-                   learning_rate: float = 0.01, epochs: int = 5) -> dict:
-    """Predict digit from flat grayscale pixel input.
+def _probabilities(inputs: np.ndarray, model: str) -> tuple[np.ndarray, np.ndarray]:
+    artifact = _artifact()
+    if model == "mlp":
+        hidden = np.maximum(inputs @ artifact["mlp_W1"] + artifact["mlp_b1"], 0.0)
+        probabilities = softmax(hidden @ artifact["mlp_W2"] + artifact["mlp_b2"])
+        return probabilities, hidden
+    probabilities = softmax(inputs @ artifact["linear_W"] + artifact["linear_b"])
+    return probabilities, np.empty((inputs.shape[0], 0), dtype=np.float64)
 
-    Parameters
-    ----------
-    pixels : list
-        Flat list of pixel values (0–255 or 0–1). Will be normalized to [0, 1].
-    hidden_size : int
-        Number of hidden neurons.
-    learning_rate : float
-        Learning rate for any required training.
-    epochs : int
-        Number of training epochs if weights don't exist.
 
-    Returns
-    -------
-    dict with keys:
-        digit : int
-            Predicted digit (0–9).
-        probabilities : np.ndarray of shape (10,)
-            Softmax probabilities for each digit.
-        activations : np.ndarray of shape (hidden_size,)
-            Hidden layer activations for the prediction.
-    """
-    # Normalize pixels to [0, 1]
-    pixels_arr = np.array(pixels, dtype=np.float32)
-    if pixels_arr.max() > 1.0:
-        pixels_arr = pixels_arr / 255.0
-
-    # Flatten to 1D
-    pixels_arr = pixels_arr.reshape(-1)
-    if pixels_arr.shape[0] != _input_size:
-        raise ValueError(
-            f"Expected {_input_size} pixels, got {pixels_arr.shape[0]}"
-        )
-
-    # Ensure model is loaded
-    model = _ensure_model()
-
-    # Forward pass
-    probs = model.forward(pixels_arr.reshape(1, -1))  # (1, num_classes)
-
-    digit = int(np.argmax(probs))
-    probabilities = probs[0]  # (num_classes,)
-
-    # Get hidden activations
-    # Re-run forward to cache activations
-    _ = model.forward(pixels_arr.reshape(1, -1))
-    activations = model.cache["a1"][0]  # (hidden_size,)
-
+def predict_pixels(pixels, model: str = "mlp") -> dict:
+    """Predict one flat 64-pixel grayscale sample normalized to [0, 1]."""
+    if not isinstance(model, str) or model not in VALID_MODELS:
+        raise ValueError(f"model must be one of {sorted(VALID_MODELS)}.")
+    try:
+        raw_values = np.asarray(pixels)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("pixels must be a flat array of 64 finite numbers.") from exc
+    if not np.issubdtype(raw_values.dtype, np.number):
+        raise ValueError("pixels must contain numbers, not strings or booleans.")
+    values = raw_values.astype(np.float64)
+    if values.ndim != 1 or values.size != 64:
+        raise ValueError("pixels must be a flat array of exactly 64 values.")
+    if not np.all(np.isfinite(values)) or np.any(values < 0.0) or np.any(values > 1.0):
+        raise ValueError("pixels must contain finite values in the range [0, 1].")
+    probabilities, activations = _probabilities(values.reshape(1, 64), model)
     return {
-        "digit": digit,
-        "probabilities": probabilities.tolist(),
-        "activations": activations.tolist(),
+        "digit": int(np.argmax(probabilities[0])),
+        "probabilities": probabilities[0].astype(float).tolist(),
+        "activations": activations[0].astype(float).tolist(),
     }
+
+
+def _normalize_params(params: dict) -> tuple[str, float, str]:
+    if not isinstance(params, dict):
+        raise ValueError("params must be a dict.")  # noqa: TRY004
+    unknown = set(params) - {"model", "confidence", "reference_class"}
+    if unknown:
+        raise ValueError(f"Unknown control(s): {', '.join(sorted(unknown))}.")
+
+    model = params.get("model", "mlp")
+    if not isinstance(model, str) or model not in VALID_MODELS:
+        raise ValueError("model must be 'mlp' or 'linear'.")
+
+    confidence = params.get("confidence", 0.5)
+    if isinstance(confidence, bool) or not isinstance(confidence, (int, float)):
+        raise ValueError("confidence must be a number from 0 to 0.95.")  # noqa: TRY004
+    confidence = float(confidence)
+    if not np.isfinite(confidence) or not 0.0 <= confidence <= 0.95:
+        raise ValueError("confidence must be a number from 0 to 0.95.")
+    if not np.isclose(confidence / 0.05, round(confidence / 0.05), atol=1e-8):
+        raise ValueError("confidence must use increments of 0.05.")
+
+    reference_class = params.get("reference_class", "all")
+    if not isinstance(reference_class, str) or reference_class not in {
+        "all",
+        *(str(digit) for digit in range(10)),
+    }:
+        raise ValueError(
+            "reference_class must be 'all' or a digit string from '0' to '9'."
+        )
+    return model, confidence, reference_class
 
 
 def analyze(params: dict) -> dict:
-    """Analytical entry point called by the audit script.
+    """Return held-out metrics and evidence without fitting or network access."""
+    model, threshold, reference_class = _normalize_params(params)
+    data = _artifact()
+    labels = data["test_labels"].astype(np.int64)
+    selected_probabilities = data[f"{model}_probabilities"].astype(np.float64)
+    other_model = "linear" if model == "mlp" else "mlp"
+    comparator_probabilities = data[f"{other_model}_probabilities"].astype(np.float64)
+    selected_predictions = np.argmax(selected_probabilities, axis=1)
+    comparator_predictions = np.argmax(comparator_probabilities, axis=1)
+    selected_confidence = np.max(selected_probabilities, axis=1)
 
-    Merges missing defaults, trains/validates the model, and returns
-    {metrics, chart, rows, note, extra}.
+    reference_mask = (
+        np.ones(labels.size, dtype=bool)
+        if reference_class == "all"
+        else labels == int(reference_class)
+    )
+    accepted_mask = reference_mask & (selected_confidence >= threshold)
+    accepted_indices = np.flatnonzero(accepted_mask)
+    reference_indices = np.flatnonzero(reference_mask)
+    accepted_count = int(accepted_indices.size)
 
-    Parameters
-    ----------
-    params : dict
-        Normalized values from catalog controls.
-
-    Returns
-    -------
-    dict
-        {metrics: [4 labels/values/units/detail], chart, rows, note, extra}
-    """
-    # Parse params with defaults
-    hidden_size = int(params.get("hidden_size", 128))
-    epochs = int(params.get("epochs", 5))
-    learning_rate = float(params.get("learning_rate", 0.01))
-
-    # Load data (use sklearn digits by default - no download needed)
-    data = load_sklearn_digits()
-    input_size = data["X_train"].shape[1]
-
-    # Train model
-    model = MLP(input_size=input_size, hidden_size=hidden_size, num_classes=_num_classes)
-
-    # Train on training data
-    model.train(
-        data["X_train"][:500],
-        data["y_train"][:500],
-        epochs=epochs,
-        learning_rate=learning_rate,
-        verbose=False,
+    selected_accuracy = (
+        float(np.mean(selected_predictions[accepted_mask] == labels[accepted_mask]))
+        if accepted_count
+        else None
+    )
+    comparator_accuracy = (
+        float(np.mean(comparator_predictions[accepted_mask] == labels[accepted_mask]))
+        if accepted_count
+        else None
+    )
+    delta = (
+        100.0 * (selected_accuracy - comparator_accuracy) if accepted_count else None
+    )
+    coverage = (
+        100.0 * accepted_count / int(reference_indices.size)
+        if reference_indices.size
+        else 0.0
     )
 
-    # Evaluate on held-out test data
-    y_pred = model.predict(data["X_test"][:1000])
-    from sklearn.metrics import confusion_matrix
+    def percentage(value):
+        return None if value is None else 100.0 * value
 
-    cm = confusion_matrix(data["y_test"][:1000], y_pred[:1000])
+    metrics = [
+        {
+            "label": f"{model}_accuracy",
+            "value": percentage(selected_accuracy),
+            "unit": "%",
+            "detail": (
+                f"{model.upper()} accuracy among {accepted_count} held-out samples "
+                f"meeting confidence >= {threshold:.2f}."
+            ),
+        },
+        {
+            "label": f"{other_model}_accuracy",
+            "value": percentage(comparator_accuracy),
+            "unit": "%",
+            "detail": (
+                f"{other_model.upper()} accuracy on the identical selected sample set."
+            ),
+        },
+        {
+            "label": "accuracy_difference",
+            "value": delta,
+            "unit": "percentage points",
+            "detail": f"{model.upper()} minus {other_model.upper()} on selected samples.",
+        },
+        {
+            "label": "confidence_coverage",
+            "value": coverage,
+            "unit": "%",
+            "detail": (
+                f"{accepted_count} of {reference_indices.size} matching held-out "
+                "samples meet the confidence threshold."
+            ),
+        },
+    ]
 
-    # Compute metrics
-    accuracy = np.mean(y_pred == data["y_test"][:1000])
-
-    # Build per-digit metrics
-    metrics = []
-    for digit in range(10):
-        tp = cm[digit, digit]
-        fn = cm[digit, :].sum() - tp
-        fp = cm[:, digit].sum() - tp
-        precision = tp / (tp + fp + 1e-12) if (tp + fp) > 0 else 0.0
-        recall = tp / (tp + fn + 1e-12) if (tp + fn) > 0 else 0.0
-        f1 = 2 * precision * recall / (precision + recall + 1e-12) if (precision + recall) > 0 else 0.0
-
-        metrics.append({
-            "label": f"digit_{digit}",
-            "value": float(f1),
-            "unit": "f1-score",
-            "detail": f"F1 for digit {digit} from confusion matrix",
-        })
-
-    # Add overall accuracy metric
-    metrics.append({
-        "label": "overall_accuracy",
-        "value": float(accuracy),
-        "unit": "ratio",
-        "detail": f"Accuracy on held-out test set ({len(data['y_test'][:1000])} samples)",
-    })
-
-    # Pad to exactly 4 metrics (take top 4 by value)
-    metrics.sort(key=lambda m: m["value"], reverse=True)
-    metrics = metrics[:4]
-
-    # Build chart: accuracy vs baseline (random = 0.1 for 10 classes)
-    accuracy_val = float(accuracy)
+    selected_trajectory = data[f"{model}_validation_accuracy"]
+    comparator_trajectory = data[f"{other_model}_validation_accuracy"]
     chart = {
-        "title": "Accuracy vs Random Baseline",
-        "unit": "ratio",
-        "a": "model",
-        "b": "random",
+        "title": "Held-out accuracy by training epoch",
+        "unit": "%",
+        "a": model.upper(),
+        "b": other_model.upper(),
         "points": [
-            {"x": "model", "a": accuracy_val, "b": 0.1},
+            {
+                "x": f"epoch {epoch + 1}",
+                "a": float(100.0 * selected_trajectory[epoch]),
+                "b": float(100.0 * comparator_trajectory[epoch]),
+            }
+            for epoch in range(selected_trajectory.size)
         ],
-        "lo": None,
-        "hi": None,
     }
 
-    # Build rows: per-digit results
-    rows = []
-    for digit in range(10):
-        rows.append({
-            "digit": int(digit),
-            "predicted": int(y_pred[digit] if digit < len(y_pred) else 0),
-            "actual": int(data["y_test"][digit]) if digit < len(data["y_test"]) else 0,
-            "correct": bool(y_pred[digit] == data["y_test"][digit])
-            if digit < len(y_pred) and digit < len(data["y_test"])
-            else False,
-        })
+    is_error = selected_predictions != labels
+    error_indices = [i for i in accepted_indices if is_error[i]]
+    correct_indices = [i for i in accepted_indices if not is_error[i]]
+    display_indices = (error_indices + correct_indices)[:MAX_ROWS]
+    rows = [
+        {
+            "sample_index": int(index),
+            "actual_digit": int(labels[index]),
+            "predicted_digit": int(selected_predictions[index]),
+            "confidence": float(selected_confidence[index]),
+            "correct": bool(not is_error[index]),
+        }
+        for index in display_indices
+    ]
 
-    # Note
+    confusion = np.zeros((10, 10), dtype=np.int64)
+    for index in accepted_indices:
+        confusion[labels[index], selected_predictions[index]] += 1
+
+    example_indices = accepted_indices
+    if example_indices.size > MAX_EXAMPLES:
+        positions = np.linspace(
+            0, example_indices.size - 1, num=MAX_EXAMPLES, dtype=np.int64
+        )
+        example_indices = example_indices[positions]
+    examples = [
+        {
+            "sample_index": int(index),
+            "actual_digit": int(labels[index]),
+            "predicted_digit": int(selected_predictions[index]),
+            "confidence": float(selected_confidence[index]),
+            "pixels": data["test_pixels"][index].reshape(8, 8).astype(float).tolist(),
+        }
+        for index in example_indices
+    ]
     note = (
-        f"MLP trained on sklearn digits "
-        f"with hidden_size={hidden_size}, epochs={epochs}, "
-        f"learning_rate={learning_rate}. "
-        f"Hold-out accuracy: {accuracy:.2%}"
+        f"Held-out evaluation for actual class {reference_class}; "
+        f"{reference_indices.size - accepted_count} matching samples below "
+        f"confidence {threshold:.2f} were excluded. Other actual classes are "
+        "excluded by the class filter. Metrics and chart accuracy use percent."
     )
-
-    # Extra metadata
-    extra = {
-        "input_dim": input_size,
-        "hidden_dim": hidden_size,
-        "training_samples": min(500, len(data["X_train"])),
-        "test_samples": 1000,
-        "model_type": "mlp_numpy",
-        "use_sklearn": True,
-    }
+    if reference_class == "all" and accepted_count == reference_indices.size:
+        note = (
+            "Held-out split only; no samples were excluded. "
+            "Metrics and chart accuracy use percent."
+        )
+    if accepted_count == 0:
+        note += " No held-out samples match these controls; accuracy is undefined."
 
     return {
         "metrics": metrics,
         "chart": chart,
         "rows": rows,
         "note": note,
-        "extra": extra,
+        "extra": {
+            "input_shape": [8, 8],
+            "input_dim": 64,
+            "pixel_range": [0.0, 1.0],
+            "model": model,
+            "comparator": other_model,
+            "hidden_dim": 64 if model == "mlp" else 0,
+            "training_samples": int(data["training_samples"]),
+            "heldout_samples": int(labels.size),
+            "selected_samples": accepted_count,
+            "reference_class": reference_class,
+            "confidence_threshold": threshold,
+            "confusion_labels": list(range(10)),
+            "confusion_matrix": confusion.tolist(),
+            "examples": examples,
+            "artifact": "artifacts/digits-model.npz",
+        },
     }
+
+
+def custom_routes(app):
+    """Attach POST /api/v1/predict to a FastAPI application."""
+    from fastapi import HTTPException, Request
+
+    @app.post("/api/v1/predict")
+    async def predict_endpoint(request: Request):
+        try:
+            payload = await request.json()
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=422, detail="Request body must be JSON."
+            ) from exc
+        if not isinstance(payload, dict) or set(payload) - {"pixels", "model"}:
+            raise HTTPException(
+                status_code=422,
+                detail="Expected only pixels and optional model fields.",
+            )
+        if "pixels" not in payload:
+            raise HTTPException(status_code=422, detail="pixels is required.")
+        model = payload.get("model", "mlp")
+        try:
+            return predict_pixels(payload["pixels"], model=model)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    return app

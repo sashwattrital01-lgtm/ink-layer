@@ -1,72 +1,68 @@
-"""Catalog metadata for the Ink Layer analytical package."""
+"""Public catalog metadata and controls for Ink Layer."""
 
-TITLE = "Ink Layer - Neural Network from Scratch"
-DESCRIPTION = "How does a network turn individual pixels into a digit prediction?"
-SOURCE = "MNIST dataset / sklearn digits"
-SOURCE_URL = "https://github.com/LynxAI/ink-layer"
-SNAPSHOT = "2026-12-28"
-METHODS = [
-    "Linear baseline with closed-form solution",
-    "Multilayer perceptron with ReLU activations",
-    "Backpropagation of gradients (manual NumPy)",
-    "Gradient checking via finite differences",
-    "Held-out evaluation and confusion matrix",
-]
-CONTROLS = [
-    {
-        "key": "hidden_size",
-        "label": "Hidden layer size",
-        "type": "range",
-        "min": 16,
-        "max": 512,
-        "step": 32,
-        "default": 128,
-    },
-    {
-        "key": "epochs",
-        "label": "Training epochs",
-        "type": "range",
-        "min": 1,
-        "max": 20,
-        "step": 1,
-        "default": 5,
-    },
-    {
-        "key": "learning_rate",
-        "label": "Learning rate",
-        "type": "range",
-        "min": 0.0001,
-        "max": 0.1,
-        "step": 0.001,
-        "default": 0.01,
-    },
-    {
-        "key": "use_sklearn",
-        "label": "Use sklearn digits dataset",
-        "type": "select",
-        "options": [
-            {"value": "mnist", "label": "MNIST"},
-            {"value": "sklearn", "label": "Sklearn digits"},
-        ],
-        "default": "mnist",
-    },
-]
+SOURCE_URL = (
+    "https://archive.ics.uci.edu/dataset/80/optical+recognition+of+handwritten+digits"
+)
 
 
-def catalog():
-    """Return catalog dict as specified in the engineering contract.
-
-    Returns
-    -------
-    dict
-        {title, description, source, source_url, snapshot, methods, controls}
-    """
+def catalog() -> dict:
+    """Describe the fixed offline dataset, evaluation and working controls."""
     return {
-        "title": TITLE,
-        "description": DESCRIPTION,
-        "source": SOURCE,
+        "title": "Ink Layer: a neural network from scratch",
+        "description": (
+            "See how 8x8 handwritten digit pixels become a prediction, and "
+            "compare a NumPy multilayer network with linear softmax regression."
+        ),
+        "source": (
+            "UCI Optical Recognition of Handwritten Digits, 1,797 labeled "
+            "8x8 grayscale images; no temporal dimension."
+        ),
         "source_url": SOURCE_URL,
-        "snapshot": SNAPSHOT,
-        "methods": METHODS,
-        "controls": CONTROLS,
+        "snapshot": (
+            "Scikit-learn bundled digits data; 1,797 images, pixels 0-16; "
+            "derived artifact built 2026-12-28."
+        ),
+        "methods": [
+            "Stratified 80/20 split (random seed 42); all scores use the held-out split.",
+            "MLP: z1=XW1+b1, h=max(0,z1), z2=hW2+b2, p=softmax(z2).",
+            "Mean cross-entropy; backprop uses dZ2=(p-one_hot(y))/batch_size and ReLU derivative 1[z1>0].",
+            "Minibatch Adam updates; gradients independently checked by central finite differences.",
+            "Linear comparator is softmax regression trained with the same split and optimizer.",
+            "Confidence threshold controls selective coverage; class control filters by actual label.",
+        ],
+        "controls": [
+            {
+                "key": "model",
+                "label": "Model",
+                "type": "select",
+                "options": [
+                    {"value": "mlp", "label": "NumPy neural network"},
+                    {"value": "linear", "label": "Linear softmax baseline"},
+                ],
+                "default": "mlp",
+            },
+            {
+                "key": "confidence",
+                "label": "Minimum prediction confidence",
+                "type": "range",
+                "min": 0.0,
+                "max": 0.95,
+                "step": 0.05,
+                "default": 0.5,
+                "unit": "probability",
+            },
+            {
+                "key": "reference_class",
+                "label": "Actual digit class",
+                "type": "select",
+                "options": [
+                    {"value": "all", "label": "All digits"},
+                    *[
+                        {"value": str(digit), "label": f"Digit {digit}"}
+                        for digit in range(10)
+                    ],
+                ],
+                "default": "all",
+            },
+        ],
     }

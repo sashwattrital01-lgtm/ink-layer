@@ -38,3 +38,56 @@ Use branch `feat/analytics`. Keep the trained demo compact, CPU only, offline, a
 ## Module log
 
 Add analytical handoff here.
+
+### Completed core implementation - 2026-12-28
+
+- `engine/train.py`: deterministic NumPy MLP (`64 -> 64 ReLU -> 10 softmax`),
+  Adam minibatch backprop, softmax-regression comparator and central-difference
+  gradient check.
+- `engine/build.py`: offline sklearn digits loader, EDA, stratified seeded
+  split, model training, held-out evaluation and compact artifact writer.
+- `engine/catalog.py`: source citation, methods and three functional controls.
+- `engine/predict.py`: artifact-only analysis, metrics, 50-epoch chart,
+  selected held-out evidence, confusion matrix, labeled 8x8 examples and
+  `custom_routes(app)` for `POST /api/v1/predict`.
+- `engine/__init__.py` exports `catalog()`, `analyze(params)` and
+  `custom_routes(app)`. `engine/build_cli.py` was removed; the supported
+  reproducible entry point is `python -m engine.build`.
+- `artifacts/digits-model.npz` (239,812 bytes) includes both trained weights,
+  held-out labels/pixels/predictions/activations, trajectories and disjoint
+  train/test indices. `artifacts/manifest.json` records EDA statistics,
+  provenance, split, settings and gradient-check results.
+- `docs/methods.md` documents the equations, dataset URL and CC BY 4.0
+  attribution, API request/response shapes, rebuild commands and limitations.
+- Controls: `model` (`mlp`/`linear`), `confidence` (0.00-0.95 in 0.05 steps),
+  and `reference_class` (`all` or digit string 0-9). Confidence selects
+  accepted examples, class filters by actual label, and model changes
+  predictions, metrics and chart series.
+- Analysis response: exactly four finite-or-null metrics, a 50-point held-out
+  accuracy trajectory, up to 60 flat example rows, note with exclusions/units,
+  and `extra` with 8x8 input schema, 10x10 confusion counts and up to ten
+  labeled 8x8 held-out pixel grids. No training/network access occurs at
+  request time.
+- Prediction request: `{"pixels": [64 finite values in [0,1]], "model":
+  "mlp"|"linear"}` (`model` optional, default `mlp`); response has integer
+  `digit`, ten ordered `probabilities`, and 64 hidden ReLU `activations` for
+  MLP (empty list for linear). Invalid input returns HTTP 422.
+- Data: scikit-learn's packaged 1,797-image 8x8 subset of UCI Optical
+  Recognition of Handwritten Digits (dataset donated 1998; no time dimension,
+  original source CC BY 4.0). SHA-256:
+  `87ff0c9e40dc7e2c0e34e7257799c2e3f3aec1a016363bb11cad869ec428a826`.
+  Stratified seed-42 split is 1,437 train / 360 held-out.
+- Held-out accuracy on the full fixed split: MLP 97.778%, linear comparator
+  96.667% (MLP +1.111 percentage points). At default confidence 0.50,
+  selected MLP accuracy is 98.045% on 358/360 samples (99.444% coverage).
+  Finite-difference gradient-check maximum relative error is 2.83e-10.
+- Refresh: `uv sync --python 3.11`, then
+  `uv run --locked python -m engine.build`. Build was repeated and all 22
+  artifact arrays plus manifest matched exactly.
+- Validation: 14 pytest tests pass; Ruff lint and format checks pass;
+  `uv run --locked python ..\work\studies-1228\audit.py --core` passes
+  (default plus alternate model, confidence and reference class).
+- Limitations: low-resolution educational data and fixed small holdout are not
+  representative of arbitrary handwriting; softmax confidence is not
+  calibrated. The common UI/service and full service endpoint integration
+  remain lead-owned.
